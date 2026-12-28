@@ -1,6 +1,6 @@
 export type EvidenceLevel = 'Strong' | 'Moderate' | 'Emerging'
 export type TimeSlot = 'Morning' | 'Midday' | 'Afternoon' | 'Evening'
-export type ViewId = 'schedule' | 'today' | 'ask'
+export type ViewId = 'home' | 'schedule' | 'today' | 'ask'
 export type PreferredWindow =
   | 'wake'
   | 'coffee'

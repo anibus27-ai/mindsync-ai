@@ -48,7 +48,7 @@ function persistPlan(prev: PersistedState, plan: ParsedPlan): PersistedState {
 }
 
 export default function App() {
-  const [view, setView] = useState<ViewId>('schedule')
+  const [view, setView] = useState<ViewId>('home')
   const [state, setState] = useState<PersistedState>(() => bootstrapState())
   const [draftText, setDraftText] = useState(state.sourceText)
   const [plan, setPlan] = useState<ParsedPlan | null>(() => planFromState(state))
@@ -196,16 +196,16 @@ export default function App() {
   }
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${view === 'home' ? 'home-view' : ''}`}>
       <header className="topbar">
         <div className="topbar-inner">
-          <div className="brand">
+          <button className="brand brand-button" onClick={() => setView('home')} aria-label="MindSync AI home">
             <Logo />
             <div>
               <h1>MindSync AI</h1>
               <p>Daily intake, timed to your workday</p>
             </div>
-          </div>
+          </button>
           <nav className="desktop-nav" aria-label="Primary">
             <NavButtons view={view} onChange={setView} />
           </nav>
@@ -219,6 +219,50 @@ export default function App() {
             Dismiss
           </button>
         </div>
+      )}
+
+      {view === 'home' && (
+        <main className="page home-page">
+          <section className="home-hero">
+            <div className="home-visual">
+              <img
+                src="/og.jpg"
+                alt="MindSync AI with a glowing teal neural brain, gold wordmark, and a Sunrise to Night dose timeline"
+              />
+            </div>
+            <p className="home-tagline">Turn your supplement and nootropic routine into a timed daily plan for focus, clarity, and a steadier workday.</p>
+            <div className="home-actions">
+              <button className="primary home-primary" onClick={() => setView('schedule')}>
+                Build Your Schedule
+              </button>
+              <button className="home-secondary" onClick={() => setView('today')}>
+                Open Today&apos;s Checklist
+              </button>
+              <button className="home-tertiary" onClick={() => setView('ask')}>
+                Ask About Your Stack
+              </button>
+            </div>
+          </section>
+
+          <section className="home-cards" aria-label="MindSync tools">
+            <button className="home-card" onClick={() => setView('schedule')}>
+              <span>Schedule</span>
+              <strong>Timed daily plan</strong>
+              <p>Parse your routine into morning, midday, afternoon, and evening doses.</p>
+            </button>
+            <button className="home-card" onClick={() => setView('today')}>
+              <span>Today</span>
+              <strong>Intake checklist</strong>
+              <p>Mark doses taken, track progress, and keep reminders on this device.</p>
+            </button>
+            <button className="home-card" onClick={() => setView('ask')}>
+              <span>Ask</span>
+              <strong>Stack assistant</strong>
+              <p>Review evidence, timing, food pairing, and safety notes for your stack.</p>
+            </button>
+          </section>
+          <p className="disclaimer">Educational planning aid only. MindSync AI does not provide medical advice, diagnosis, or treatment.</p>
+        </main>
       )}
 
       {view === 'schedule' && (
@@ -592,6 +636,7 @@ export default function App() {
 
 function NavButtons({ view, onChange }: { view: ViewId; onChange: (view: ViewId) => void }) {
   const items: Array<[ViewId, string]> = [
+    ['home', 'Home'],
     ['schedule', 'Schedule'],
     ['today', 'Today'],
     ['ask', 'Ask'],
