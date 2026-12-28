@@ -12,6 +12,14 @@ export const EMPTY_STATE: PersistedState = {
   savedAt: null,
 }
 
+export function hasSavedState(): boolean {
+  try {
+    return localStorage.getItem(KEY) !== null
+  } catch {
+    return false
+  }
+}
+
 export function loadState(): PersistedState {
   try {
     const raw = localStorage.getItem(KEY)

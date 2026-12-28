@@ -3,10 +3,11 @@ import { Logo } from './components/Logo'
 import { KNOWLEDGE } from './data/knowledge'
 import { PRESETS } from './data/presets'
 import { answerQuestion } from './lib/assistant'
+import { bootstrapState, planFromState } from './lib/bootstrap'
 import { downloadIcs } from './lib/ics'
 import { parseRegimen, regroupItem } from './lib/parser'
 import { enableNotifications, notifyDue } from './lib/reminders'
-import { loadState, saveState } from './lib/storage'
+import { EMPTY_STATE, saveState } from './lib/storage'
 import { compareTimes, formatDisplayTime, nowMinutes, todayKey, toMinutes, uid } from './lib/time'
 import type { ChatMessage, ParsedPlan, PersistedState, ScheduleItem, TimeSlot, ViewId } from './types'
 
@@ -35,15 +36,22 @@ function emptyDraft(): ScheduleItem {
   }
 }
 
+function persistPlan(prev: PersistedState, plan: ParsedPlan): PersistedState {
+  return {
+    ...prev,
+    sourceText: plan.sourceText,
+    routine: plan.routine,
+    items: plan.items,
+    callouts: plan.callouts,
+    savedAt: new Date().toISOString(),
+  }
+}
+
 export default function App() {
   const [view, setView] = useState<ViewId>('schedule')
-  const [state, setState] = useState<PersistedState>(() => loadState())
+  const [state, setState] = useState<PersistedState>(() => bootstrapState())
   const [draftText, setDraftText] = useState(state.sourceText)
-  const [plan, setPlan] = useState<ParsedPlan | null>(
-    state.items.length
-      ? { routine: state.routine ?? parseRegimen('').routine, items: state.items, callouts: state.callouts, sourceText: state.sourceText }
-      : null,
-  )
+  const [plan, setPlan] = useState<ParsedPlan | null>(() => planFromState(state))
   const [editingId, setEditingId] = useState<string | null>(null)
   const [banner, setBanner] = useState<string | null>(null)
   const [question, setQuestion] = useState('')
@@ -94,27 +102,37 @@ export default function App() {
   }, [state.items, taken])
 
   const completion = state.items.length ? Math.round((taken.filter((id) => state.items.some((item) => item.id === id)).length / state.items.length) * 100) : 0
+  const activePreset = PRESETS.find((preset) => preset.text === draftText)?.id ?? null
+
+  function applyPlan(parsed: ParsedPlan, announce?: string) {
+    setDraftText(parsed.sourceText)
+    setPlan(parsed.items.length ? parsed : null)
+    setState((prev) => persistPlan(prev, parsed))
+    setEditingId(null)
+    if (announce) setBanner(announce)
+  }
 
   function generate(text = draftText) {
     const parsed = parseRegimen(text)
-    setDraftText(text)
-    setPlan(parsed)
+    applyPlan(parsed)
     setView('schedule')
-    window.setTimeout(() => resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 120)
   }
 
   function savePlan() {
     if (!plan?.items.length) return
-    setState((prev) => ({
-      ...prev,
-      sourceText: plan.sourceText,
-      routine: plan.routine,
-      items: plan.items,
-      callouts: plan.callouts,
-      savedAt: new Date().toISOString(),
-    }))
+    setState((prev) => persistPlan(prev, plan))
     setBanner('Daily schedule saved on this device.')
     setView('today')
+  }
+
+  function clearWorkspace() {
+    setDraftText('')
+    setPlan(null)
+    setEditingId(null)
+    setMessages([])
+    setState({ ...EMPTY_STATE })
+    setBanner('Workspace cleared. Choose a preset or paste your own routine.')
+    setView('schedule')
   }
 
   function updatePlanItem(id: string, patch: Partial<ScheduleItem>) {
@@ -180,16 +198,18 @@ export default function App() {
   return (
     <div className="app-shell">
       <header className="topbar">
-        <div className="brand">
-          <Logo />
-          <div>
-            <h1>MindSync AI</h1>
-            <p>Daily intake, timed to your workday</p>
+        <div className="topbar-inner">
+          <div className="brand">
+            <Logo />
+            <div>
+              <h1>MindSync AI</h1>
+              <p>Daily intake, timed to your workday</p>
+            </div>
           </div>
+          <nav className="desktop-nav" aria-label="Primary">
+            <NavButtons view={view} onChange={setView} />
+          </nav>
         </div>
-        <nav className="desktop-nav" aria-label="Primary">
-          <NavButtons view={view} onChange={setView} />
-        </nav>
       </header>
 
       {banner && (
@@ -203,287 +223,361 @@ export default function App() {
 
       {view === 'schedule' && (
         <main className="page">
-          <section className="hero">
-            <div className="kicker">Core feature</div>
-            <h2>Turn a messy supplement list into a timed daily plan.</h2>
-            <p>
-              Paste your wake time, meals, work blocks, and stack in plain language. MindSync builds morning-to-evening slots with dose, food notes, and
-              safety callouts. No account required.
-            </p>
-            <div className="preset-row" style={{ margin: '14px 0' }}>
-              {PRESETS.map((preset) => (
-                <button
-                  key={preset.id}
-                  className={`preset ${draftText === preset.text ? 'active' : ''}`}
-                  onClick={() => generate(preset.text)}
-                >
-                  <strong>{preset.label}</strong>
-                  <span>{preset.blurb}</span>
-                </button>
-              ))}
+          <section className="hero-band">
+            <div>
+              <div className="kicker">Personalized intake scheduler</div>
+              <h2>A timed daily plan, ready the moment you arrive.</h2>
+              <p>Executive Focus Stack is loaded for a first visit. Switch presets, edit any dose, or paste your own routine.</p>
             </div>
-            <label className="muted" htmlFor="regimen">
-              Your routine and stack
-            </label>
-            <textarea
-              id="regimen"
-              value={draftText}
-              onChange={(event) => setDraftText(event.target.value)}
-              placeholder="Example: I wake at 6:30am, coffee at 7, breakfast at 7:30, lunch at 12:30, dinner at 7pm, bed at 10:30pm. I take 200mg L-Theanine, 5g creatine, and magnesium glycinate before bed."
-            />
-            <div className="action-row" style={{ marginTop: 12 }}>
-              <button className="primary" onClick={() => generate()} disabled={!draftText.trim()}>
-                Build schedule
-              </button>
-              <button className="ghost" onClick={addPlanItem}>
-                Add item
-              </button>
+            <div className="kpi-strip" aria-label="Schedule summary">
+              <div>
+                <span>Doses</span>
+                <strong>{plan?.items.length ?? 0}</strong>
+              </div>
+              <div>
+                <span>Wake</span>
+                <strong>{plan ? formatDisplayTime(plan.routine.wake) : '—'}</strong>
+              </div>
+              <div>
+                <span>Bed</span>
+                <strong>{plan ? formatDisplayTime(plan.routine.bed) : '—'}</strong>
+              </div>
+              <div>
+                <span>Callouts</span>
+                <strong>{plan?.callouts.length ?? 0}</strong>
+              </div>
             </div>
           </section>
 
-          {plan && (
-            <section ref={resultsRef} className="results">
-              <div className="panel">
-                <div className="kicker">Parsed routine</div>
-                <p>
-                  Wake {formatDisplayTime(plan.routine.wake)} · Coffee {formatDisplayTime(plan.routine.coffee)} · Breakfast{' '}
-                  {formatDisplayTime(plan.routine.breakfast)} · Lunch {formatDisplayTime(plan.routine.lunch)} · Dinner {formatDisplayTime(plan.routine.dinner)} ·
-                  Bed {formatDisplayTime(plan.routine.bed)}
-                </p>
-                {plan.callouts.map((note) => (
-                  <div className="callout" key={note}>
-                    {note}
-                  </div>
+          <div className="workspace">
+            <section className="hero builder">
+              <div className="kicker">Routine and stack builder</div>
+              <h2>Build from a preset or plain language.</h2>
+              <p>One click loads a complete stack. Clear the workspace when you want to start from a blank routine.</p>
+              <div className="preset-row">
+                {PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    className={`preset ${activePreset === preset.id ? 'active' : ''}`}
+                    onClick={() => generate(preset.text)}
+                  >
+                    <strong>{preset.label}</strong>
+                    <span>{preset.blurb}</span>
+                  </button>
                 ))}
               </div>
-
-              {grouped.map((group) => (
-                <div className="slot" key={group.slot}>
-                  <div className="slot-head">
-                    <h3>{group.slot}</h3>
-                    <span>{group.items.length} item{group.items.length === 1 ? '' : 's'}</span>
-                  </div>
-                  {group.items.map((item) => (
-                    <article className="dose-card" key={item.id}>
-                      <div className="dose-top">
-                        <div>
-                          <h4>
-                            {item.name || 'Untitled item'} · {item.dose || 'Dose not set'}
-                          </h4>
-                          <p className="meta">{item.foodGuidance}</p>
-                        </div>
-                        <span className="time-pill">{formatDisplayTime(item.time)}</span>
-                      </div>
-                      <p className="meta">{item.rationale}</p>
-                      {item.safetyNotes[0] && <p className="safety">{item.safetyNotes[0]}</p>}
-                      {editingId === item.id ? (
-                        <div className="edit-grid">
-                          <label>
-                            Name
-                            <input value={item.name} onChange={(event) => updatePlanItem(item.id, { name: event.target.value })} placeholder="Name" />
-                          </label>
-                          <label>
-                            Dose
-                            <input value={item.dose} onChange={(event) => updatePlanItem(item.id, { dose: event.target.value })} placeholder="Dose" />
-                          </label>
-                          <label>
-                            Time
-                            <input type="time" value={item.time} onChange={(event) => updatePlanItem(item.id, { time: event.target.value })} />
-                          </label>
-                          <label>
-                            Library item
-                            <select
-                            value={item.supplementId ?? ''}
-                            onChange={(event) => {
-                              const info = KNOWLEDGE.find((entry) => entry.id === event.target.value)
-                              if (!info) {
-                                updatePlanItem(item.id, { supplementId: null, custom: true })
-                                return
-                              }
-                              updatePlanItem(item.id, {
-                                supplementId: info.id,
-                                name: info.name,
-                                dose: item.dose || info.typicalDose,
-                                foodGuidance: info.foodPairing,
-                                safetyNotes: info.safety,
-                                custom: false,
-                              })
-                            }}
-                          >
-                            <option value="">Custom item</option>
-                            {KNOWLEDGE.map((info) => (
-                              <option key={info.id} value={info.id}>
-                                {info.name}
-                              </option>
-                            ))}
-                            </select>
-                          </label>
-                          <button className="ghost" onClick={() => setEditingId(null)}>
-                            Done editing
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="action-row" style={{ marginTop: 10 }}>
-                          <button className="ghost" onClick={() => setEditingId(item.id)}>
-                            Edit
-                          </button>
-                          <button className="ghost" onClick={() => removePlanItem(item.id)}>
-                            Remove
-                          </button>
-                        </div>
-                      )}
-                    </article>
-                  ))}
-                </div>
-              ))}
-
-              <div className="action-row" style={{ marginTop: 8 }}>
-                <button className="primary" onClick={savePlan} disabled={!plan.items.length}>
-                  Save to Daily Schedule
+              <label className="muted" htmlFor="regimen">
+                Your routine and stack
+              </label>
+              <textarea
+                id="regimen"
+                value={draftText}
+                onChange={(event) => setDraftText(event.target.value)}
+                placeholder="Example: I wake at 6:30am, coffee at 7, breakfast at 7:30, lunch at 12:30, dinner at 7pm, bed at 10:30pm. I take 200mg L-Theanine, 5g creatine, and magnesium glycinate before bed."
+              />
+              <div className="action-row">
+                <button className="primary" onClick={() => generate()} disabled={!draftText.trim()}>
+                  Build schedule
+                </button>
+                <button className="ghost" onClick={addPlanItem}>
+                  Add item
+                </button>
+                <button className="ghost" onClick={clearWorkspace}>
+                  Clear
                 </button>
               </div>
             </section>
-          )}
+
+            <section ref={resultsRef} className="results plan-column">
+              {plan ? (
+                <>
+                  <div className="panel plan-summary">
+                    <div className="kicker">Timed daily plan</div>
+                    <h2>Today’s schedule</h2>
+                    <div className="routine-pills">
+                      <span>Wake {formatDisplayTime(plan.routine.wake)}</span>
+                      <span>Coffee {formatDisplayTime(plan.routine.coffee)}</span>
+                      <span>Breakfast {formatDisplayTime(plan.routine.breakfast)}</span>
+                      <span>Lunch {formatDisplayTime(plan.routine.lunch)}</span>
+                      <span>Dinner {formatDisplayTime(plan.routine.dinner)}</span>
+                      <span>Bed {formatDisplayTime(plan.routine.bed)}</span>
+                    </div>
+                    {plan.callouts.map((note) => (
+                      <div className="callout" key={note}>
+                        {note}
+                      </div>
+                    ))}
+                  </div>
+
+                  {grouped.map((group) => (
+                    <div className="slot" key={group.slot}>
+                      <div className="slot-head">
+                        <h3>{group.slot}</h3>
+                        <span>
+                          {group.items.length} item{group.items.length === 1 ? '' : 's'}
+                        </span>
+                      </div>
+                      {group.items.map((item) => (
+                        <article className="dose-card" key={item.id}>
+                          <div className="dose-top">
+                            <div>
+                              <h4>
+                                {item.name || 'Untitled item'} · {item.dose || 'Dose not set'}
+                              </h4>
+                              <p className="meta">{item.foodGuidance}</p>
+                            </div>
+                            <span className="time-pill">{formatDisplayTime(item.time)}</span>
+                          </div>
+                          <p className="meta">{item.rationale}</p>
+                          {item.safetyNotes[0] && <p className="safety">{item.safetyNotes[0]}</p>}
+                          {editingId === item.id ? (
+                            <div className="edit-grid">
+                              <label>
+                                Name
+                                <input value={item.name} onChange={(event) => updatePlanItem(item.id, { name: event.target.value })} placeholder="Name" />
+                              </label>
+                              <label>
+                                Dose
+                                <input value={item.dose} onChange={(event) => updatePlanItem(item.id, { dose: event.target.value })} placeholder="Dose" />
+                              </label>
+                              <label>
+                                Time
+                                <input type="time" value={item.time} onChange={(event) => updatePlanItem(item.id, { time: event.target.value })} />
+                              </label>
+                              <label>
+                                Library item
+                                <select
+                                  value={item.supplementId ?? ''}
+                                  onChange={(event) => {
+                                    const info = KNOWLEDGE.find((entry) => entry.id === event.target.value)
+                                    if (!info) {
+                                      updatePlanItem(item.id, { supplementId: null, custom: true })
+                                      return
+                                    }
+                                    updatePlanItem(item.id, {
+                                      supplementId: info.id,
+                                      name: info.name,
+                                      dose: item.dose || info.typicalDose,
+                                      foodGuidance: info.foodPairing,
+                                      safetyNotes: info.safety,
+                                      custom: false,
+                                    })
+                                  }}
+                                >
+                                  <option value="">Custom item</option>
+                                  {KNOWLEDGE.map((info) => (
+                                    <option key={info.id} value={info.id}>
+                                      {info.name}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                              <button className="ghost" onClick={() => setEditingId(null)}>
+                                Done editing
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="action-row" style={{ marginTop: 10 }}>
+                              <button className="ghost" onClick={() => setEditingId(item.id)}>
+                                Edit
+                              </button>
+                              <button className="ghost" onClick={() => removePlanItem(item.id)}>
+                                Remove
+                              </button>
+                            </div>
+                          )}
+                        </article>
+                      ))}
+                    </div>
+                  ))}
+
+                  <div className="action-row plan-actions">
+                    <button className="primary" onClick={savePlan} disabled={!plan.items.length}>
+                      Save to Daily Schedule
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <section className="empty">
+                  <div className="kicker">Timed daily plan</div>
+                  <h2>No schedule yet</h2>
+                  <p>Choose a preset or paste a routine, then build the day. The Executive Focus Stack is one click away.</p>
+                  <button className="primary" onClick={() => generate(PRESETS[0].text)}>
+                    Load Executive Focus Stack
+                  </button>
+                </section>
+              )}
+            </section>
+          </div>
           <p className="disclaimer">Educational planning aid only. MindSync AI does not provide medical advice, diagnosis, or treatment.</p>
         </main>
       )}
 
       {view === 'today' && (
         <main className="page">
-          <section className="hero">
-            <div className="kicker">Small feature 1</div>
-            <h2>Today’s intake checklist</h2>
-            <p>One-click confirmation, a live progress ring, and reminders that stay on this device.</p>
-            {state.items.length ? (
-              <div className="progress-wrap" style={{ marginTop: 12 }}>
-                <ProgressRing value={completion} />
-                <div>
-                  <strong>
-                    {taken.filter((id) => state.items.some((item) => item.id === id)).length} of {state.items.length} taken
-                  </strong>
-                  <div className="bar" style={{ margin: '8px 0' }}>
-                    <span style={{ width: `${completion}%` }} />
+          <div className="workspace today-workspace">
+            <section className="hero">
+              <div className="kicker">Daily intake checklist</div>
+              <h2>Today’s intake checklist</h2>
+              <p>One-click confirmation, a live progress ring, and reminders that stay on this device.</p>
+              {state.items.length ? (
+                <div className="progress-wrap" style={{ marginTop: 12 }}>
+                  <ProgressRing value={completion} />
+                  <div>
+                    <strong>
+                      {taken.filter((id) => state.items.some((item) => item.id === id)).length} of {state.items.length} taken
+                    </strong>
+                    <div className="bar" style={{ margin: '8px 0' }}>
+                      <span style={{ width: `${completion}%` }} />
+                    </div>
+                    <p className="muted" style={{ margin: 0 }}>
+                      {completion === 100 ? 'Daily stack complete. Nice consistency.' : nextDose ? `Next up: ${nextDose.name} at ${formatDisplayTime(nextDose.time)}` : 'All set for today.'}
+                    </p>
                   </div>
-                  <p className="muted" style={{ margin: 0 }}>
-                    {completion === 100 ? 'Daily stack complete. Nice consistency.' : nextDose ? `Next up: ${nextDose.name} at ${formatDisplayTime(nextDose.time)}` : 'All set for today.'}
-                  </p>
                 </div>
+              ) : null}
+              <div className="action-row" style={{ marginTop: 14 }}>
+                <button className="primary" onClick={toggleReminders} disabled={!state.items.length}>
+                  {state.remindersEnabled ? 'Reminders on' : 'Enable reminders'}
+                </button>
+                <button className="ghost" onClick={() => downloadIcs(state.items)} disabled={!state.items.length}>
+                  Export .ics calendar
+                </button>
               </div>
-            ) : null}
-            <div className="action-row" style={{ marginTop: 14 }}>
-              <button className="primary" onClick={toggleReminders} disabled={!state.items.length}>
-                {state.remindersEnabled ? 'Reminders on' : 'Enable reminders'}
-              </button>
-              <button className="ghost" onClick={() => downloadIcs(state.items)} disabled={!state.items.length}>
-                Export .ics calendar
-              </button>
-            </div>
-          </section>
+            </section>
 
-          {!state.items.length ? (
-            <section className="empty">
-              <h2>No schedule saved yet</h2>
-              <p>Build a plan from a preset or your own notes, then save it here.</p>
-              <button className="primary" onClick={() => setView('schedule')}>
-                Open scheduler
-              </button>
+            <section className="plan-column">
+              {!state.items.length ? (
+                <section className="empty">
+                  <h2>No schedule saved yet</h2>
+                  <p>Load a preset or build a plan, then the checklist appears here.</p>
+                  <button className="primary" onClick={() => generate(PRESETS[0].text)}>
+                    Load Executive Focus Stack
+                  </button>
+                </section>
+              ) : (
+                savedGrouped.map((group) => (
+                  <div className="slot" key={group.slot}>
+                    <div className="slot-head">
+                      <h3>{group.slot}</h3>
+                      <span>
+                        {group.items.length} dose{group.items.length === 1 ? '' : 's'}
+                      </span>
+                    </div>
+                    {group.items.map((item) => {
+                      const done = taken.includes(item.id)
+                      return (
+                        <article className={`dose-card ${nextDose?.id === item.id ? 'next' : ''} ${done ? 'done' : ''}`} key={item.id}>
+                          <div className="dose-top">
+                            <div>
+                              <h4>
+                                {item.name} · {item.dose}
+                              </h4>
+                              <p className="meta">{item.foodGuidance}</p>
+                            </div>
+                            <span className="time-pill">{formatDisplayTime(item.time)}</span>
+                          </div>
+                          <div className="action-row" style={{ marginTop: 10 }}>
+                            <button className={`taken ${done ? 'undo' : ''}`} onClick={() => toggleTaken(item.id)}>
+                              {done ? 'Undo' : 'Mark Taken'}
+                            </button>
+                          </div>
+                        </article>
+                      )
+                    })}
+                  </div>
+                ))
+              )}
+              {state.items.length > 0 && completion === 100 && (
+                <section className="panel">
+                  <h2>Daily completion summary</h2>
+                  <p>Every scheduled dose is marked taken for {today}. The checklist resets tomorrow, and your schedule stays saved on this device.</p>
+                </section>
+              )}
             </section>
-          ) : (
-            savedGrouped.map((group) => (
-              <div className="slot" key={group.slot}>
-                <div className="slot-head">
-                  <h3>{group.slot}</h3>
-                  <span>{group.items.length} dose{group.items.length === 1 ? '' : 's'}</span>
-                </div>
-                {group.items.map((item) => {
-                  const done = taken.includes(item.id)
-                  return (
-                    <article className={`dose-card ${nextDose?.id === item.id ? 'next' : ''} ${done ? 'done' : ''}`} key={item.id}>
-                      <div className="dose-top">
-                        <div>
-                          <h4>
-                            {item.name} · {item.dose}
-                          </h4>
-                          <p className="meta">{item.foodGuidance}</p>
-                        </div>
-                        <span className="time-pill">{formatDisplayTime(item.time)}</span>
-                      </div>
-                      <div className="action-row" style={{ marginTop: 10 }}>
-                        <button className={`taken ${done ? 'undo' : ''}`} onClick={() => toggleTaken(item.id)}>
-                          {done ? 'Undo' : 'Mark Taken'}
-                        </button>
-                      </div>
-                    </article>
-                  )
-                })}
-              </div>
-            ))
-          )}
-          {state.items.length > 0 && completion === 100 && (
-            <section className="panel">
-              <h2>Daily completion summary</h2>
-              <p>Every scheduled dose is marked taken for {today}. The checklist resets tomorrow, and your schedule stays saved on this device.</p>
-            </section>
-          )}
+          </div>
           <p className="disclaimer">Reminders use this browser only. Export the calendar file if you want alerts in your phone’s calendar app.</p>
         </main>
       )}
 
       {view === 'ask' && (
         <main className="page">
-          <section className="hero">
-            <div className="kicker">Small feature 2</div>
-            <h2>Evidence-based nootropic assistant</h2>
-            <p>Ask about a compound or your saved stack. Answers include evidence level, typical dose, timing, food pairing, benefits, and safety notes.</p>
-            <div className="chip-row" style={{ marginTop: 12 }}>
-              {QUICK_ASKS.map((prompt) => (
-                <button key={prompt} className="chip" onClick={() => ask(prompt)}>
-                  {prompt}
-                </button>
-              ))}
-            </div>
-            <form
-              className="action-row"
-              style={{ marginTop: 12 }}
-              onSubmit={(event) => {
-                event.preventDefault()
-                ask(question)
-              }}
-            >
-              <input value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="Ask about a supplement or your stack" />
-              <button className="primary" type="submit">
-                Ask
-              </button>
-            </form>
-          </section>
-
-          <div className="chat-log" ref={chatRef}>
-            {messages.map((message) => (
-              <div key={message.id} className={`bubble ${message.role}`}>
-                {message.role === 'user' ? (
-                  message.text
-                ) : (
-                  <>
-                    {message.cards?.map((card) => (
-                      <article className="chat-card" key={card.title + card.body.slice(0, 12)}>
-                        <div className="dose-top">
-                          <h4 style={{ margin: 0 }}>{card.title}</h4>
-                          {card.evidence && <span className={`badge ${card.evidence}`}>{card.evidence}</span>}
-                        </div>
-                        <p className="meta" style={{ whiteSpace: 'pre-wrap' }}>
-                          {card.body}
-                        </p>
-                        {card.typicalDose && <p className="meta">Typical range: {card.typicalDose}</p>}
-                        {card.timing && <p className="meta">Timing: {card.timing}</p>}
-                        {card.foodPairing && <p className="meta">Food: {card.foodPairing}</p>}
-                        {card.benefits && <p className="meta">Benefits: {card.benefits.join(' · ')}</p>}
-                        {card.safety && <p className="safety">{card.safety.join(' ')}</p>}
-                      </article>
-                    ))}
-                  </>
-                )}
+          <div className="workspace ask-workspace">
+            <section className="hero">
+              <div className="kicker">Evidence-based assistant</div>
+              <h2>Ask about a compound or your saved stack.</h2>
+              <p>Answers include evidence level, typical dose, timing, food pairing, benefits, and safety notes.</p>
+              <div className="chip-row" style={{ marginTop: 12 }}>
+                {QUICK_ASKS.map((prompt) => (
+                  <button key={prompt} className="chip" onClick={() => ask(prompt)}>
+                    {prompt}
+                  </button>
+                ))}
               </div>
-            ))}
+              <form
+                className="ask-form"
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  ask(question)
+                }}
+              >
+                <input value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="Ask about a supplement or your stack" />
+                <button className="primary" type="submit">
+                  Ask
+                </button>
+              </form>
+              {state.items.length ? (
+                <div className="stack-mini">
+                  <div className="kicker">Current stack</div>
+                  {state.items.map((item) => (
+                    <p key={item.id}>
+                      {formatDisplayTime(item.time)} · {item.name} {item.dose}
+                    </p>
+                  ))}
+                </div>
+              ) : (
+                <p className="muted">Load a schedule to ask stack-aware questions.</p>
+              )}
+            </section>
+
+            <div className="chat-log" ref={chatRef}>
+              {messages.length === 0 ? (
+                <section className="empty">
+                  <h2>Ready when you are</h2>
+                  <p>Try “Explain my stack” or “Are there any timing conflicts in my current stack?” The assistant already knows the loaded plan.</p>
+                  <button className="primary" onClick={() => ask('Explain my stack')}>
+                    Explain my stack
+                  </button>
+                </section>
+              ) : (
+                messages.map((message) => (
+                  <div key={message.id} className={`bubble ${message.role}`}>
+                    {message.role === 'user' ? (
+                      message.text
+                    ) : (
+                      <>
+                        {message.cards?.map((card) => (
+                          <article className="chat-card" key={card.title + card.body.slice(0, 12)}>
+                            <div className="dose-top">
+                              <h4 style={{ margin: 0 }}>{card.title}</h4>
+                              {card.evidence && <span className={`badge ${card.evidence}`}>{card.evidence}</span>}
+                            </div>
+                            <p className="meta" style={{ whiteSpace: 'pre-wrap' }}>
+                              {card.body}
+                            </p>
+                            {card.typicalDose && <p className="meta">Typical range: {card.typicalDose}</p>}
+                            {card.timing && <p className="meta">Timing: {card.timing}</p>}
+                            {card.foodPairing && <p className="meta">Food: {card.foodPairing}</p>}
+                            {card.benefits && <p className="meta">Benefits: {card.benefits.join(' · ')}</p>}
+                            {card.safety && <p className="safety">{card.safety.join(' ')}</p>}
+                          </article>
+                        ))}
+                      </>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
           </div>
           <p className="disclaimer">Educational information only, not medical advice. Check with a qualified clinician before changing a regimen.</p>
         </main>
